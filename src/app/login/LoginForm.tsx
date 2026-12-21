@@ -4,11 +4,10 @@ import { useState } from "react";
 import { Logo } from "@/components/Logo";
 import { LanguageMenu } from "@/components/LanguageMenu";
 import { Button, Checkbox, Icon, IconButton, TextField } from "@/components/ui";
-import { useBrand, useT } from "@/i18n/client";
+import { useT } from "@/i18n/client";
 
 export function LoginForm({ domain }: { domain: string }) {
   const t = useT();
-  const brand = useBrand();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [remember, setRemember] = useState(true);
@@ -47,7 +46,6 @@ export function LoginForm({ domain }: { domain: string }) {
           <div className="mb-8 flex flex-col items-start">
             <Logo size={48} />
             <h1 className="mt-6 type-headline-large">{t("login.title")}</h1>
-            <p className="mt-2 type-body-large text-muted">{t("login.subtitle", { app: brand.name })}</p>
           </div>
 
           {error && (

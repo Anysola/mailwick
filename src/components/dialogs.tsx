@@ -12,12 +12,12 @@ import { LOCALES, LOCALE_COOKIE } from "@/i18n/locales";
 
 // ---------- settings ----------
 
-function SettingRow({ title, text, children }: { title: string; text: string; children: React.ReactNode }) {
+function SettingRow({ title, text, children }: { title: string; text?: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 py-4">
       <div className="min-w-[200px] flex-1">
         <div className="type-title-medium">{title}</div>
-        <div className="mt-0.5 type-body-medium text-muted">{text}</div>
+        {text && <div className="mt-0.5 type-body-medium text-muted">{text}</div>}
       </div>
       {children}
     </div>
@@ -134,11 +134,10 @@ export function SettingsDialog({
               className="editor min-h-[112px] px-4 py-4 type-body-large"
             />
           </div>
-          <div className="px-4 pt-1 type-body-small text-muted">{t("settings.signatureHint")}</div>
         </div>
 
         <div className="divide-y divide-line">
-          <SettingRow title={t("settings.language")} text={t("settings.languageHint")}>
+          <SettingRow title={t("settings.language")}>
             <select
               value={lang}
               onChange={(e) => setLang(e.target.value)}
@@ -159,7 +158,7 @@ export function SettingsDialog({
           <SettingRow title={t("settings.notify")} text={t("settings.notifyHint")}>
             <Toggle checked={notifyOn} onChange={(v) => onNotify(v).catch((e) => setErr((e as Error).message))} label={t("settings.notify")} />
           </SettingRow>
-          <SettingRow title={t("settings.undo")} text={t("settings.undoHint")}>
+          <SettingRow title={t("settings.undo")}>
             <Segmented<number>
               label={t("settings.undoLabel")}
               value={undoSeconds}
@@ -277,8 +276,7 @@ export function AppearanceDialog({
         </section>
 
         <section>
-          <h3 className="mb-1 type-title-small text-muted">{t("appearance.style")}</h3>
-          <p className="mb-3 type-body-small text-muted">{t("appearance.styleHint")}</p>
+          <h3 className="mb-3 type-title-small text-muted">{t("appearance.style")}</h3>
           <Segmented<Variant>
             label={t("appearance.style")}
             value={a.variant}
@@ -317,7 +315,6 @@ export function AppearanceDialog({
             ]}
           />
         </section>
-        <p className="pb-2 type-body-small text-muted">{t("appearance.deviceNote")}</p>
       </div>
     </Modal>
   );

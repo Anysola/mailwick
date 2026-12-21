@@ -236,7 +236,7 @@ export function MessageList(p: Props) {
               text={p.filter === "unread" ? t("list.allDone") : undefined}
             />
           ) : (
-            <Empty icon="inbox" title={t("list.emptyFolder")} text={t("list.emptyFolderText")} />
+            <Empty icon="inbox" title={t("list.emptyFolder")} />
           )
         ) : (
           <ul role="list" className={cx("space-y-0.5 px-2 pb-28 transition-opacity md:pb-2", p.loading && "opacity-60")}>
