@@ -1,11 +1,11 @@
-import { HttpError, json, route, str } from "@/lib/api";
+import { HttpError, json, jsonBody, route, str } from "@/lib/api";
 import { createFolder, deleteFolder, emptyFolder, getFolders, markFolderRead, renameFolder } from "@/lib/mail";
 
 export const GET = route(async (_req, s) => json({ folders: await getFolders(s) }));
 
 export const POST = route(async (req, s) => {
-  const b = await req.json();
-  switch (b?.action) {
+  const b = await jsonBody(req);
+  switch (b.action) {
     case "create":
       return json(await createFolder(s, str(b.name, 200), b.parent ? str(b.parent, 500) : undefined));
     case "rename":

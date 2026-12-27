@@ -6,8 +6,9 @@ import type Mail from "nodemailer/lib/mailer";
 import { env } from "./env";
 import { HttpError } from "./api";
 import { getClient, specialFolders, withMailbox } from "./imap";
-import { getAttachment } from "./mail";
-import { htmlToText, sanitizeOutgoing } from "./sanitize";
+import { getAttachments } from "./mail";
+import { mailJob } from "./mail-engine";
+import { sanitizeOutgoing } from "./sanitize";
 import { redis } from "./redis";
 import type { Session } from "./session";
 import type { MessageKey } from "@/i18n/format";
@@ -38,7 +39,7 @@ export function cleanAddrs(v: unknown): Addr[] {
   return v.map((x) => {
     const a = x as Addr;
     const address = String(a?.address || "").trim().toLowerCase();
-    if (!EMAIL_RE.test(address)) throw new HttpError(400, "errors.badAddress", { address: address || "—" });
+    if (address.length > 320 || !EMAIL_RE.test(address)) throw new HttpError(400, "errors.badAddress", { address: address.slice(0, 320) || "—" });
     const name = typeof a.name === "string" ? a.name.replace(/[\r\n"]/g, "").slice(0, 200) : undefined;
     return { address, name: name || undefined };
   });
@@ -81,20 +82,17 @@ async function build(s: Session, d: Draft, opts: { draft: boolean }) {
   const domain = s.email.split("@")[1] || "localhost";
   const messageId = `<${crypto.randomUUID()}@${domain}>`;
 
-  const attachments: Mail.Attachment[] = [];
   let total = 0;
-  for (const r of d.attachRefs) {
-    const a = await getAttachment(s, r.folder, r.uid, r.index);
+  const attach = (a: { filename: string; contentType: string; content: Buffer }): Mail.Attachment => {
     total += a.content.length;
-    attachments.push({ filename: a.filename, contentType: a.contentType, content: a.content });
-  }
-  for (const f of d.files) {
-    total += f.content.length;
-    attachments.push({ filename: f.filename, contentType: f.contentType, content: f.content });
-  }
-  if (total > MAX_TOTAL_ATTACH) throw new HttpError(413, "errors.attachmentsTooBig");
+    if (total > MAX_TOTAL_ATTACH) throw new HttpError(413, "errors.attachmentsTooBig");
+    return { filename: a.filename, contentType: a.contentType, content: a.content };
+  };
+  const files = d.files.map(attach);
+  const carried: Mail.Attachment[] = [];
+  for await (const a of getAttachments(s, d.attachRefs)) carried.push(attach(a));
 
-  const html = sanitizeOutgoing(d.html);
+  const { html, text } = await mailJob<"outgoing">({ kind: "outgoing", html: d.html });
   const doc = `<!doctype html><html><head><meta charset="utf-8"></head><body style="font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;font-size:14px;line-height:1.55;color:#1a1a1a">${html}</body></html>`;
 
   const mail: Mail.Options = {
@@ -104,12 +102,12 @@ async function build(s: Session, d: Draft, opts: { draft: boolean }) {
     bcc: d.bcc.length ? d.bcc : undefined,
     subject: d.subject,
     html: doc,
-    text: htmlToText(html),
+    text,
     messageId,
     date: new Date(),
     inReplyTo: d.inReplyTo,
     references: d.references?.length ? d.references.join(" ") : undefined,
-    attachments,
+    attachments: [...carried, ...files],
     headers: { "X-Mailer": "Mailwick" },
   };
   const composer = new MailComposer(mail);

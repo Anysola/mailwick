@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, displayName, escapeHtml, fileSize, fmtAddr, longDate, mediumDate, relative, shortDate } from "@/lib/client";
+import { mailPolicy } from "@/lib/csp";
 import { confirmDialog } from "@/lib/dialog-service";
 import type { Addr, Attachment, MessageFull, ThreadItem } from "@/lib/types";
 import { Avatar, Button, cx, Icon, IconButton, MenuDivider, MenuItem, Popover, Spinner } from "./ui";
@@ -62,7 +63,7 @@ function printMessage(m: MessageFull, subject: string, locale: string) {
     .join("");
   const att = m.attachments.filter((a) => !a.inline);
   const doc = `<!doctype html><html lang="${locale}"><head><meta charset="utf-8"><title>${escapeHtml(subject || t("common.noSubject"))}</title>
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src https: http: data: 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<meta http-equiv="Content-Security-Policy" content="${mailPolicy(window.location.origin, m.remoteImages)}">
 <style>body{font:14px/1.55 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#111;margin:32px;max-width:860px}
 h1{font-size:20px;margin:0 0 12px}table.h{border-collapse:collapse;margin-bottom:20px;font-size:13px}table.h th{text-align:start;color:#666;font-weight:600;padding-block:2px;padding-inline:0 14px;vertical-align:top;white-space:nowrap}table.h td{padding:2px 0}
 .body{border-top:1px solid #ddd;padding-top:18px}.plain{white-space:pre-wrap}.plain .q{color:#777}img{max-width:100%;height:auto}blockquote{margin-block:.5em;margin-inline:.4em 0;padding-inline-start:.9em;border-inline-start:3px solid #ccc}
@@ -71,10 +72,19 @@ h1{font-size:20px;margin:0 0 12px}table.h{border-collapse:collapse;margin-bottom
 <table class="h">${rows}<tr><th>${t("common.date")}</th><td>${escapeHtml(longDate(m.date))}</td></tr></table>
 <div class="body" dir="auto">${m.html}</div>
 ${att.length ? `<div class="att">${escapeHtml(t("reader.attachmentsPrint", { list: att.map((a) => `${a.filename} (${fileSize(a.size)})`).join(", ") }))}</div>` : ""}
-<script>setTimeout(function(){window.print()},350)</script></body></html>`;
+</body></html>`;
+  w.opener = null; // the printed page is the sender's content; it gets no way back to the app
   w.document.open();
   w.document.write(doc);
   w.document.close();
+  // Print once the pictures are in, but don't wait long for a slow one
+  const started = Date.now();
+  const print = () => {
+    if (w.closed) return;
+    if (w.document.readyState !== "complete" && Date.now() - started < 5000) setTimeout(print, 100);
+    else w.print();
+  };
+  setTimeout(print, 350);
 }
 
 export function Reader({
@@ -287,8 +297,9 @@ function MessageCard({
   const load = useCallback(
     async (images = false) => {
       try {
-        const trusted = images || trustedSenders().includes((item.from[0]?.address || "").toLowerCase());
-        const m = await api<MessageFull>(`/api/message?folder=${encodeURIComponent(item.folder)}&uid=${item.uid}${trusted ? "&images=1" : ""}`);
+        // for a trusted sender the server still checks that the mail really is from them
+        const wanted = images ? "&images=1" : trustedSenders().includes((item.from[0]?.address || "").toLowerCase()) ? "&images=sender" : "";
+        const m = await api<MessageFull>(`/api/message?folder=${encodeURIComponent(item.folder)}&uid=${item.uid}${wanted}`);
         fullCache.set(key, m);
         setMsg(m);
         onLoaded(m);
@@ -461,7 +472,7 @@ function MessageCard({
               </div>
             )}
             <div className={cx(!plain && "rounded-2xl bg-white", !plain && dark && "p-4")}>
-              <MailFrame html={msg.html} images={msg.blockedImages === 0} plain={plain} dark={dark} onMailto={actions.mailto} />
+              <MailFrame html={msg.html} remote={msg.remoteImages} plain={plain} dark={dark} onMailto={actions.mailto} />
             </div>
             {visibleAtt.length > 0 && <Attachments msg={msg} list={visibleAtt} />}
           </>

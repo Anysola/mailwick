@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { displayName, fileSize, isMac } from "@/lib/client";
 import { nextKey, type ComposeInit } from "@/lib/compose-client";
+import { cleanPaste } from "@/lib/paste";
 import type { Addr } from "@/lib/types";
 import { Avatar, Button, cx, Icon, IconButton, Spinner } from "./ui";
 import { confirmDialog, promptDialog } from "@/lib/dialog-service";
@@ -361,15 +362,7 @@ export function Composer({ init, contacts, onClose, onQueue, onError, onDraftSav
                 const html = e.clipboardData.getData("text/html");
                 if (html) {
                   e.preventDefault();
-                  const tmp = document.createElement("div");
-                  tmp.innerHTML = html;
-                  tmp.querySelectorAll("script,style,meta,link,iframe,object,embed,form,input,button,svg").forEach((n) => n.remove());
-                  tmp.querySelectorAll("*").forEach((n) => {
-                    [...n.attributes].forEach((a) => {
-                      if (a.name.startsWith("on") || a.name === "class" || a.name === "id" || (a.name === "style" && n.tagName !== "SPAN")) n.removeAttribute(a.name);
-                    });
-                  });
-                  document.execCommand("insertHTML", false, tmp.innerHTML);
+                  document.execCommand("insertHTML", false, cleanPaste(html));
                 }
               }}
               data-placeholder={t("composer.placeholder")}

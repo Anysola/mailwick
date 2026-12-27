@@ -8,6 +8,7 @@ services:
       REDIS_URL: redis://redis:6379/0
     ports:
       - "127.0.0.1:3000:3000"
+    mem_limit: 1g
     depends_on:
       redis:
         condition: service_healthy
@@ -15,7 +16,9 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
-    command: ["redis-server", "--save", "60", "1", "--appendonly", "no"]
+    # Only entries that expire anyway make room when it is full, never saved settings
+    command: ["redis-server", "--save", "60", "1", "--appendonly", "no", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-ttl"]
+    mem_limit: 256m
     volumes:
       - redis-data:/data
     healthcheck:

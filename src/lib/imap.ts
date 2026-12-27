@@ -1,7 +1,9 @@
 import "server-only";
 import { ImapFlow, type ListResponse } from "imapflow";
 import { env } from "./env";
+import { isAuthFailure } from "./login-gate";
 import type { Session } from "./session";
+import { shared } from "./shared";
 
 export function newClient(email: string, password: string, opts: { idle?: boolean } = {}) {
   return new ImapFlow({
@@ -25,47 +27,53 @@ export type LoginResult = { ok: true } | { ok: false; reason: "password" | "mfa"
 /** Login check: connect, authenticate, log out. */
 export async function verifyLogin(email: string, password: string): Promise<LoginResult> {
   const c = newClient(email, password);
+  c.on("error", () => {}); // a connection dropped while logging out is of no interest
   try {
     await c.connect();
     return { ok: true };
   } catch (e) {
-    const err = e as { authenticationFailed?: boolean; responseStatus?: string; responseText?: string };
-    if (err.authenticationFailed || err.responseStatus === "NO") {
-      // e.g. Stalwart: accounts with two-step verification can only use IMAP with an app password
-      const mfa = /multi-factor|app password|two-factor|2fa|totp/i.test(err.responseText || "");
-      return { ok: false, reason: mfa ? "mfa" : "password" };
-    }
+    const err = e as { authenticationFailed?: boolean; responseText?: string };
+    // e.g. Stalwart: accounts with two-step verification can only use IMAP with an app password
+    if (err.authenticationFailed && /multi-factor|app password|two-factor|2fa|totp/i.test(err.responseText || "")) return { ok: false, reason: "mfa" };
+    if (isAuthFailure(e)) return { ok: false, reason: "password" };
     throw e;
   } finally {
     c.logout().catch(() => {});
   }
 }
 
+const folderCache = shared("folders", () => new Map<string, { at: number; list: ListResponse[] }>());
+
 // --- One pooled connection per session (single process; run one instance) ---
 type Entry = { client: ImapFlow; ready: Promise<ImapFlow>; used: number };
-const g = globalThis as unknown as { __mailPool?: Map<string, Entry>; __mailSweep?: NodeJS.Timeout };
-const pool = g.__mailPool ?? (g.__mailPool = new Map());
-
-if (!g.__mailSweep) {
-  g.__mailSweep = setInterval(() => {
+const pool = shared("imap", () => {
+  const entries = new Map<string, Entry>();
+  setInterval(() => {
     const now = Date.now();
-    for (const [k, e] of pool) {
+    for (const [k, e] of entries) {
       if (now - e.used > 10 * 60_000) {
-        pool.delete(k);
+        entries.delete(k);
         e.client.logout().catch(() => {});
       }
     }
-  }, 60_000);
-  g.__mailSweep.unref();
-}
+    for (const [k, e] of folderCache) if (now - e.at > 5 * 60_000) folderCache.delete(k);
+  }, 60_000).unref();
+  return entries;
+});
 
 export async function getClient(s: Session): Promise<ImapFlow> {
   const cur = pool.get(s.id);
   if (cur) {
     cur.used = Date.now();
-    const c = await cur.ready.catch(() => null);
+    const c = await cur.ready.catch((e) => {
+      if (isAuthFailure(e)) throw e; // asking again with the same password only adds failed logins
+      return null;
+    });
     if (c && c.usable) return c;
-    pool.delete(s.id);
+    if (pool.get(s.id) === cur) pool.delete(s.id);
+    cur.client.close();
+    const other = pool.get(s.id); // a parallel request may have reconnected already
+    if (other) return other.ready;
   }
   const client = newClient(s.email, s.password);
   const entry: Entry = {
@@ -83,7 +91,7 @@ export async function getClient(s: Session): Promise<ImapFlow> {
   try {
     return await entry.ready;
   } catch (e) {
-    pool.delete(s.id);
+    if (pool.get(s.id) === entry) pool.delete(s.id);
     throw e;
   }
 }
@@ -109,14 +117,12 @@ export async function withMailbox<T>(s: Session, path: string, fn: (c: ImapFlow)
 
 export type SpecialFolders = { inbox: string; sent?: string; drafts?: string; trash?: string; junk?: string; archive?: string };
 
-const specialCache = new Map<string, { at: number; list: ListResponse[] }>();
-
 export async function listFolders(s: Session, fresh = false): Promise<ListResponse[]> {
-  const hit = specialCache.get(s.email);
+  const hit = folderCache.get(s.email);
   if (!fresh && hit && Date.now() - hit.at < 5 * 60_000) return hit.list;
   const c = await getClient(s);
   const list = await c.list();
-  specialCache.set(s.email, { at: Date.now(), list });
+  folderCache.set(s.email, { at: Date.now(), list });
   return list;
 }
 
@@ -134,5 +140,5 @@ export async function specialFolders(s: Session): Promise<SpecialFolders> {
 }
 
 export function invalidateFolders(email: string) {
-  specialCache.delete(email);
+  folderCache.delete(email);
 }

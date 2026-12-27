@@ -1,4 +1,4 @@
-import { json, route, str } from "@/lib/api";
+import { json, route, str, withHeavySlot } from "@/lib/api";
 import { listMessages, searchAllFolders, type ListFilter } from "@/lib/mail";
 
 export const GET = route(async (req, s) => {
@@ -8,6 +8,6 @@ export const GET = route(async (req, s) => {
   const q = (p.get("q") || "").trim().slice(0, 200);
   const f = p.get("filter");
   const filter: ListFilter = f === "unread" || f === "flagged" ? f : "all";
-  if (p.get("scope") === "all" && q) return json(await searchAllFolders(s, page, q, filter));
+  if (p.get("scope") === "all" && q) return json(await withHeavySlot(s, () => searchAllFolders(s, page, q, filter)));
   return json(await listMessages(s, folder, page, q, filter));
 });

@@ -33,6 +33,7 @@ Before opening a pull request:
 ```bash
 npm run typecheck
 npm run i18n:check
+npm test
 npm run build
 ```
 
@@ -42,6 +43,7 @@ Guidelines:
 - **Use logical CSS** (`ms-`/`me-`/`ps-`/`pe-`/`start-`/`end-`, `text-start`) so right-to-left languages keep working.
 - **Follow the existing Material 3 language.** Reuse the components in `src/components/ui.tsx` and the color tokens in `globals.css`.
 - **New icons:** add the name to `src/lib/icon-names.json` and run `npm run icons`.
+- **Mail is untrusted input.** Parse and sanitize it in the mail worker (`src/lib/mail-jobs.ts`), write CSS out through `src/lib/css.ts`, and never edit HTML after it has been sanitized. Cover changes there with a test in `test/`.
 - **Keep it a client.** Mailwick talks to IMAP/SMTP and stores nothing but sessions and small per-user settings in Redis.
 
 By contributing you agree that your contributions are licensed under the AGPL-3.0-or-later.

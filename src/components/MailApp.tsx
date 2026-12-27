@@ -284,11 +284,25 @@ export function MailApp({ email, initialFolder = "INBOX", initialUid = null }: {
         es?.close();
         retry = setTimeout(connect, 30_000);
       });
+      // too many windows are open: this one goes quiet until it is used again
+      es.addEventListener("replaced", () => {
+        es?.close();
+        es = null;
+      });
+    };
+    const resume = () => {
+      if (es || document.visibilityState !== "visible") return;
+      connect();
+      loadListRef.current(true);
     };
     connect();
+    window.addEventListener("focus", resume);
+    document.addEventListener("visibilitychange", resume);
     return () => {
       es?.close();
       clearTimeout(retry);
+      window.removeEventListener("focus", resume);
+      document.removeEventListener("visibilitychange", resume);
     };
   }, [folder, loadFolders]);
 
@@ -553,7 +567,7 @@ export function MailApp({ email, initialFolder = "INBOX", initialUid = null }: {
       const f = m.folder || folder;
       if (m.draft || (sp.drafts && f === sp.drafts)) {
         try {
-          const full = await api<MessageFull>(`/api/message?folder=${encodeURIComponent(f)}&uid=${m.uid}&images=1&peek=1`);
+          const full = await api<MessageFull>(`/api/message?folder=${encodeURIComponent(f)}&uid=${m.uid}&compose=1&peek=1`);
           openCompose(draftCompose(full, full.html));
         } catch (e) {
           fail(e);

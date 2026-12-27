@@ -34,8 +34,10 @@ export const env = {
   },
   // Only for local test servers with self-signed certificates
   tlsInsecure: flag("TLS_INSECURE"),
-  // Behind a reverse proxy: take the client IP from X-Forwarded-For / X-Real-IP / CF-Connecting-IP
+  // Behind a reverse proxy: the client address is the last X-Forwarded-For entry (the one the proxy added)
   trustProxy: flag("TRUST_PROXY"),
+  // …or this header, when the proxy always overwrites it
+  clientIpHeader: process.env.CLIENT_IP_HEADER?.trim().toLowerCase() || undefined,
   allowedDomains: (process.env.ALLOWED_DOMAINS || "")
     .split(",")
     .map((d) => d.trim().toLowerCase().replace(/^@/, ""))

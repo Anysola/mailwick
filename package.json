@@ -10,7 +10,8 @@
     "start": "next start -p 3000",
     "typecheck": "tsc --noEmit",
     "icons": "node scripts/icons.mjs",
-    "i18n:check": "node scripts/check-i18n.mjs"
+    "i18n:check": "node scripts/check-i18n.mjs",
+    "test": "node --test \"test/*.test.ts\""
   },
   "engines": {
     "node": ">=20.9"

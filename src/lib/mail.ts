@@ -1,15 +1,22 @@
 import "server-only";
 import type { FetchMessageObject, ImapFlow, MailboxObject, MessageAddressObject, MessageStructureObject, SearchObject } from "imapflow";
-import { simpleParser, type ParsedMail, type AddressObject } from "mailparser";
 import { getClient, invalidateFolders, listFolders, specialFolders, withMailbox } from "./imap";
 import { HttpError, type UidSel } from "./api";
+import { mailJob } from "./mail-engine";
+import { cleanLabel } from "./names";
+import { ParseCache, type CachedMessage } from "./parse-cache";
+import { MAX_BODY } from "./parse-mail";
 import { parseSearch } from "./search";
-import { htmlToText, sanitizeEmail, textToHtml } from "./sanitize";
+import { htmlToText, textToHtml } from "./sanitize";
 import type { Session } from "./session";
+import { shared } from "./shared";
+import { JobError } from "./worker-pool";
+import type { ParsedMessage } from "./parse-mail";
 import type { Addr, Attachment, Folder, MessageFull, MessageList, MessageSummary, ThreadItem } from "./types";
 
 export const PAGE_SIZE = 50;
 const MAX_SOURCE = 40 * 1024 * 1024;
+const MAX_FALLBACK = 500_000; // plain text still formatted here when the worker gave up on the HTML
 
 // ---------- helpers ----------
 
@@ -25,21 +32,13 @@ const SPECIAL: Record<string, Folder["special"]> = {
 };
 const ORDER: Record<string, number> = { inbox: 0, drafts: 1, sent: 2, archive: 3, junk: 4, trash: 5 };
 
-function addrs(list?: MessageAddressObject[]): Addr[] {
-  return (list || []).filter((a) => a.address).map((a) => ({ name: a.name || undefined, address: a.address!.toLowerCase() }));
-}
+const MAX_LISTED = 100; // recipients per message in lists; the opened message has them all
 
-function parsedAddrs(v?: AddressObject | AddressObject[]): Addr[] {
-  const arr = !v ? [] : Array.isArray(v) ? v : [v];
-  const out: Addr[] = [];
-  const walk = (items: AddressObject["value"]) => {
-    for (const a of items) {
-      if (a.group) walk(a.group);
-      else if (a.address) out.push({ name: a.name || undefined, address: a.address.toLowerCase() });
-    }
-  };
-  for (const o of arr) walk(o.value);
-  return out;
+function addrs(list?: MessageAddressObject[]): Addr[] {
+  return (list || [])
+    .filter((a) => a.address && a.address.length <= 320)
+    .slice(0, MAX_LISTED)
+    .map((a) => ({ name: cleanLabel(a.name || "", 200) || undefined, address: a.address!.toLowerCase() }));
 }
 
 function iso(d?: Date | string) {
@@ -120,7 +119,8 @@ function makeSnippet(raw: string, html: boolean) {
 }
 
 // Snippets never change: cached in memory by (account, folder, uidvalidity, uid).
-const snippetCache = new Map<string, string>();
+const SNIPPET_BYTES = 2048;
+const snippetCache = shared("snippets", () => new Map<string, string>());
 function cacheSnippet(k: string, v: string) {
   snippetCache.set(k, v);
   if (snippetCache.size > 20000) {
@@ -134,8 +134,8 @@ function summarize(m: FetchMessageObject, snippet: string): MessageSummary {
   return {
     uid: m.uid,
     threadId: m.threadId,
-    messageId: m.envelope?.messageId,
-    subject: m.envelope?.subject || "",
+    messageId: m.envelope?.messageId?.slice(0, 1000),
+    subject: cleanLabel(m.envelope?.subject || ""),
     from: addrs(m.envelope?.from),
     to: addrs(m.envelope?.to),
     date: iso(m.envelope?.date || m.internalDate),
@@ -172,14 +172,14 @@ async function withSnippets(c: ImapFlow, email: string, folder: string, msgs: Fe
     try {
       for await (const r of c.fetch(
         items.map((i) => i.uid),
-        { uid: true, bodyParts: [{ key: part, maxLength: 2048 }] },
+        { uid: true, bodyParts: [{ key: part, maxLength: SNIPPET_BYTES }] },
         { uid: true, binary: true },
       )) {
         const info = byUid.get(r.uid);
         const buf = r.bodyParts?.get(part) || [...(r.bodyParts?.values() || [])][0];
         if (!info || !buf) continue;
         const binary = !!r.binaryParts?.size;
-        cacheSnippet(base + r.uid, makeSnippet(decodeCharset(decodeChunk(buf, info.encoding, binary), info.charset), info.html));
+        cacheSnippet(base + r.uid, makeSnippet(decodeCharset(decodeChunk(buf.subarray(0, SNIPPET_BYTES), info.encoding, binary), info.charset), info.html));
       }
     } catch {
       // the list still loads if snippets fail
@@ -400,71 +400,67 @@ export async function listMessages(s: Session, folder: string, page: number, q: 
 
 // ---------- single message ----------
 
-type ParsedEntry = { at: number; parsed: ParsedMail; flags: Set<string>; threadId?: string; size: number };
-const parsedCache = new Map<string, ParsedEntry>();
+const CONTACTS_AGE = 15 * 60_000;
+const contactCache = shared("contacts", () => new Map<string, { at: number; list: Addr[] }>());
 
-async function loadParsed(s: Session, folder: string, uid: number): Promise<ParsedEntry> {
+const parseCache = shared("parsed", () => {
+  const cache = new ParseCache({ entry: 8 * 1024 * 1024, total: 64 * 1024 * 1024, ageMs: 3 * 60_000 });
+  setInterval(() => {
+    cache.sweep();
+    for (const [k, e] of contactCache) if (Date.now() - e.at > CONTACTS_AGE) contactCache.delete(k);
+  }, 60_000).unref();
+  return cache;
+});
+
+async function download(c: ImapFlow, uid: number, size: number, tooBig: "errors.messageTooBig" | "errors.messageTooBigDownload") {
+  if (size > MAX_SOURCE) throw new HttpError(413, tooBig);
+  const dl = await c.download(String(uid), undefined, { uid: true, maxBytes: MAX_SOURCE });
+  if (!dl.content) throw new HttpError(404, "errors.messageNotFound");
+  const chunks: Buffer[] = [];
+  for await (const ch of dl.content) chunks.push(ch as Buffer);
+  return Buffer.concat(chunks);
+}
+
+async function loadParsed(s: Session, folder: string, uid: number): Promise<CachedMessage> {
   const k = `${s.email}|${folder}|${uid}`;
-  const hit = parsedCache.get(k);
-  if (hit && Date.now() - hit.at < 3 * 60_000) return hit;
-  const entry = await withMailbox(s, folder, async (c) => {
+  const hit = parseCache.get(k);
+  if (hit) return hit;
+  const { meta, raw } = await withMailbox(s, folder, async (c) => {
     const meta = await c.fetchOne(String(uid), { uid: true, flags: true, threadId: true, size: true }, { uid: true });
     if (!meta) throw new HttpError(404, "errors.messageGone");
-    if ((meta.size || 0) > MAX_SOURCE) throw new HttpError(413, "errors.messageTooBig");
-    const dl = await c.download(String(uid), undefined, { uid: true, maxBytes: MAX_SOURCE });
-    if (!dl.content) throw new HttpError(404, "errors.messageNotFound");
-    const chunks: Buffer[] = [];
-    for await (const ch of dl.content) chunks.push(ch as Buffer);
-    const parsed = await simpleParser(Buffer.concat(chunks), { keepCidLinks: true, skipTextToHtml: true, skipImageLinks: true });
-    return { at: Date.now(), parsed, flags: meta.flags || new Set<string>(), threadId: meta.threadId, size: meta.size || 0 };
+    return { meta, raw: await download(c, uid, meta.size || 0, "errors.messageTooBig") };
   });
-  // keep large messages out of memory: only those under 8 MB are cached
-  const bytes = entry.parsed.attachments.reduce((n, a) => n + a.size, 0) + (entry.parsed.html ? String(entry.parsed.html).length : 0);
-  if (bytes < 8 * 1024 * 1024) parsedCache.set(k, entry);
-  if (parsedCache.size > 40) {
-    const first = parsedCache.keys().next().value;
-    if (first) parsedCache.delete(first);
-  }
+  const source = new Uint8Array(raw); // own memory: it moves to the worker
+  const parsed = await mailJob<"parse">({ kind: "parse", source }, [source.buffer]).catch((e) => {
+    if (!(e instanceof JobError)) throw e;
+    console.error("[mail] parse", e.reason, e.message);
+    throw new HttpError(413, "errors.messageTooBig");
+  });
+  const entry: CachedMessage = { at: Date.now(), parsed, flags: meta.flags || new Set<string>(), threadId: meta.threadId, size: meta.size || 0 };
+  parseCache.set(k, entry);
   return entry;
 }
 
-export function forgetParsed(email: string, folder: string, uid: number) {
-  parsedCache.delete(`${email}|${folder}|${uid}`);
+function attachmentList(p: ParsedMessage): Attachment[] {
+  const used = new Set([...p.html.matchAll(/cid:([^"'\s)>]+)/gi)].map((m) => m[1]));
+  return p.attachments.map((a, index) => ({
+    index,
+    filename: a.filename || (a.contentType === "message/rfc822" ? "message.eml" : `attachment-${index + 1}`),
+    contentType: a.contentType,
+    size: a.size,
+    inline: !!a.contentId && a.contentDisposition !== "attachment" && used.has(a.contentId),
+  }));
 }
 
-function attachmentList(p: ParsedMail, html: string): Attachment[] {
-  return p.attachments.map((a, index) => {
-    const cid = a.contentId?.replace(/^<|>$/g, "");
-    const inline = !!cid && a.contentDisposition !== "attachment" && html.includes(`cid:${cid}`);
-    return {
-      index,
-      filename: a.filename || (a.contentType === "message/rfc822" ? "message.eml" : `attachment-${index + 1}`),
-      contentType: a.contentType,
-      size: a.size,
-      inline,
-    };
+/** How much memory reading a message takes, before doing so. */
+export async function messageSize(s: Session, folder: string, uid: number): Promise<number> {
+  const hit = parseCache.get(`${s.email}|${folder}|${uid}`);
+  if (hit) return hit.size;
+  return withMailbox(s, folder, async (c) => {
+    const meta = await c.fetchOne(String(uid), { uid: true, size: true }, { uid: true });
+    if (!meta) throw new HttpError(404, "errors.messageNotFound");
+    return meta.size || 0;
   });
-}
-
-/** Parses List-Unsubscribe: <https://…>, <mailto:…> (RFC 2369) and one-click (RFC 8058). */
-function parseUnsubscribe(p: ParsedMail): MessageFull["unsubscribe"] {
-  // mailparser groups List-* headers under "list"; the raw line is more reliable (there may be several URLs)
-  const line = (k: string) =>
-    p.headerLines
-      .filter((h) => h.key === k)
-      .map((h) => h.line.replace(/^[^:]+:\s*/, "").replace(/\r?\n\s+/g, " "))
-      .join(", ");
-  const v = line("list-unsubscribe");
-  if (!v) return undefined;
-  const out: NonNullable<MessageFull["unsubscribe"]> = {};
-  for (const m of v.matchAll(/<([^>]+)>/g)) {
-    const u = m[1].trim();
-    if (/^https:\/\//i.test(u) && !out.url) out.url = u;
-    else if (/^mailto:/i.test(u) && !out.mailto) out.mailto = u;
-  }
-  if (!out.url && !out.mailto) return undefined;
-  if (out.url && /one-click/i.test(line("list-unsubscribe-post"))) out.oneClick = true;
-  return out;
 }
 
 /** Raw source (.eml download). */
@@ -472,75 +468,98 @@ export async function getRawSource(s: Session, folder: string, uid: number) {
   return withMailbox(s, folder, async (c) => {
     const meta = await c.fetchOne(String(uid), { uid: true, envelope: true, size: true }, { uid: true });
     if (!meta) throw new HttpError(404, "errors.messageNotFound");
-    if ((meta.size || 0) > MAX_SOURCE) throw new HttpError(413, "errors.messageTooBigDownload");
-    const dl = await c.download(String(uid), undefined, { uid: true, maxBytes: MAX_SOURCE });
-    if (!dl.content) throw new HttpError(404, "errors.messageNotFound");
-    const chunks: Buffer[] = [];
-    for await (const ch of dl.content) chunks.push(ch as Buffer);
-    return { subject: meta.envelope?.subject || "", content: Buffer.concat(chunks) };
+    return { subject: meta.envelope?.subject || "", content: await download(c, uid, meta.size || 0, "errors.messageTooBigDownload") };
   });
 }
 
-export async function readMessage(s: Session, folder: string, uid: number, allowRemote: boolean, markSeen: boolean): Promise<MessageFull> {
+export type ReadOptions = {
+  /** "sender": pictures are wanted because the reader trusts this sender, so only if the sender is genuine. */
+  images: boolean | "sender";
+  markSeen: boolean;
+  /** For the composer (a stored draft) instead of the reading frame. */
+  draft: boolean;
+  ownHosts: string[];
+};
+
+export async function readMessage(s: Session, folder: string, uid: number, opts: ReadOptions): Promise<MessageFull> {
   const { parsed: p, flags, threadId, size } = await loadParsed(s, folder, uid);
   let seen = flags.has("\\Seen");
-  if (markSeen && !seen) {
+  if (opts.markSeen && !seen) {
     await withMailbox(s, folder, (c) => c.messageFlagsAdd(String(uid), ["\\Seen"], { uid: true }));
     flags.add("\\Seen");
     seen = true;
   }
+  if (p.text.length > MAX_BODY) throw new HttpError(413, "errors.messageTooBig");
 
-  const rawHtml = typeof p.html === "string" ? p.html : "";
-  const text = p.text || (rawHtml ? htmlToText(rawHtml) : "");
-  const qs = `folder=${encodeURIComponent(folder)}&uid=${uid}`;
+  // In the composer pictures load without asking, so only in what this mailbox wrote: a sender can't set the draft flag.
+  const remote = opts.draft ? flags.has("\\Draft") || p.from[0]?.address === s.email : opts.images === "sender" ? !p.forgedSender : opts.images;
   const cids = new Map<string, number>();
-  p.attachments.forEach((a, i) => a.contentId && cids.set(a.contentId.replace(/^<|>$/g, ""), i));
+  p.attachments.forEach((a, i) => a.contentId && cids.set(a.contentId, i));
+  const input = {
+    html: p.html,
+    text: p.text,
+    allowRemote: remote,
+    ownHosts: opts.ownHosts,
+    cids,
+    attachmentBase: `/api/attachment?folder=${encodeURIComponent(folder)}&uid=${uid}`,
+  };
 
-  let html: string;
-  let blocked = 0;
-  if (rawHtml) {
-    const r = sanitizeEmail(rawHtml, {
-      allowRemote,
-      cidUrl: (cid) => (cids.has(cid) ? `/api/attachment?${qs}&index=${cids.get(cid)}&inline=1` : null),
-    });
-    html = r.html;
-    blocked = r.blocked;
-  } else {
-    html = textToHtml(text);
-  }
+  const { html, blocked } = await mailJob<"render" | "draft">({ kind: opts.draft ? "draft" : "render", ...input }).catch((e) => {
+    if (!(e instanceof JobError)) throw e;
+    console.error("[mail] render", e.reason, e.message);
+    if (!p.text || p.text.length > MAX_FALLBACK) throw new HttpError(413, "errors.messageTooBig");
+    return { html: textToHtml(p.text, opts.ownHosts), blocked: 0 };
+  });
 
-  const refs = Array.isArray(p.references) ? p.references : p.references ? [p.references] : [];
   return {
     folder,
     uid,
     threadId,
     messageId: p.messageId,
-    references: refs,
-    subject: p.subject || "",
-    from: parsedAddrs(p.from),
-    to: parsedAddrs(p.to),
-    cc: parsedAddrs(p.cc),
-    bcc: parsedAddrs(p.bcc),
-    replyTo: parsedAddrs(p.replyTo),
+    references: p.references,
+    subject: p.subject,
+    from: p.from,
+    to: p.to,
+    cc: p.cc,
+    bcc: p.bcc,
+    replyTo: p.replyTo,
     date: iso(p.date),
     seen,
     flagged: flags.has("\\Flagged"),
     answered: flags.has("\\Answered"),
     draft: flags.has("\\Draft"),
     html,
-    text,
+    text: p.text,
+    remoteImages: remote,
     blockedImages: blocked,
-    attachments: attachmentList(p, rawHtml),
+    attachments: attachmentList(p),
     size,
-    unsubscribe: parseUnsubscribe(p),
+    unsubscribe: p.unsubscribe,
   };
 }
 
 export async function getAttachment(s: Session, folder: string, uid: number, index: number) {
-  const { parsed } = await loadParsed(s, folder, uid);
+  return pickAttachment(await loadParsed(s, folder, uid), index);
+}
+
+/** Several attachments in order, reading each message once when its attachments come one after the other. */
+export async function* getAttachments(s: Session, refs: { folder: string; uid: number; index: number }[]) {
+  let key = "";
+  let message: CachedMessage | undefined;
+  for (const r of refs) {
+    if (!message || key !== `${r.uid}|${r.folder}`) {
+      message = undefined; // free it before reading the next one
+      message = await loadParsed(s, r.folder, r.uid);
+      key = `${r.uid}|${r.folder}`;
+    }
+    yield pickAttachment(message, r.index);
+  }
+}
+
+function pickAttachment({ parsed }: CachedMessage, index: number) {
   const a = parsed.attachments[index];
   if (!a) throw new HttpError(404, "errors.attachmentNotFound");
-  return { filename: a.filename || `attachment-${index + 1}`, contentType: a.contentType || "application/octet-stream", content: a.content };
+  return { filename: a.filename || `attachment-${index + 1}`, contentType: a.contentType, content: Buffer.from(a.content.buffer, a.content.byteOffset, a.content.byteLength) };
 }
 
 // ---------- conversation ----------
@@ -555,9 +574,8 @@ export async function getThread(s: Session, folder: string, uid: number): Promis
   // Use THREADID when the server supports it, otherwise the Message-ID / References headers
   let query: SearchObject | null = own.threadId ? { threadId: own.threadId } : null;
   if (!query) {
-    const { parsed } = await loadParsed(s, folder, uid).catch(() => ({ parsed: null as ParsedMail | null }));
-    const refs = parsed ? (Array.isArray(parsed.references) ? parsed.references : parsed.references ? [parsed.references] : []) : [];
-    const ids = [...new Set([...refs, parsed?.inReplyTo, own.messageId].filter(Boolean) as string[])].slice(-10);
+    const parsed = await loadParsed(s, folder, uid).then((e) => e.parsed, () => null);
+    const ids = [...new Set([...(parsed?.references || []), parsed?.inReplyTo, own.messageId].filter((id): id is string => !!id && id.length <= 1000))].slice(-10);
     if (!ids.length) return [{ ...own, folder }];
     const ors: SearchObject[] = ids.map((id) => ({ header: { "message-id": id } }));
     if (own.messageId) ors.push({ header: { references: own.messageId } });
@@ -593,8 +611,8 @@ export async function getThread(s: Session, folder: string, uid: number): Promis
 
 const range = (uids: UidSel) => (uids === "all" ? "1:*" : uids);
 function forgetAll(s: Session, folder: string, uids: UidSel) {
-  if (uids === "all") for (const k of [...parsedCache.keys()]) k.startsWith(`${s.email}|${folder}|`) && parsedCache.delete(k);
-  else uids.forEach((u) => forgetParsed(s.email, folder, u));
+  if (uids === "all") parseCache.deletePrefix(`${s.email}|${folder}|`);
+  else uids.forEach((u) => parseCache.delete(`${s.email}|${folder}|${u}`));
 }
 
 export async function setFlags(s: Session, folder: string, uids: UidSel, flag: string, on: boolean) {
@@ -633,11 +651,9 @@ export async function deleteMessages(s: Session, folder: string, uids: UidSel) {
 
 // ---------- contacts (recipient suggestions) ----------
 
-const contactCache = new Map<string, { at: number; list: Addr[] }>();
-
 export async function getContacts(s: Session): Promise<Addr[]> {
   const hit = contactCache.get(s.email);
-  if (hit && Date.now() - hit.at < 15 * 60_000) return hit.list;
+  if (hit && Date.now() - hit.at < CONTACTS_AGE) return hit.list;
   const sp = await specialFolders(s);
   const score = new Map<string, { a: Addr; n: number }>();
   const add = (list: Addr[] | undefined, w: number) => {

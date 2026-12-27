@@ -16,5 +16,6 @@ Security fixes are made on the latest release.
 ## Scope notes
 
 - Mail HTML is sanitized and rendered in a sandboxed, script-less iframe. Any way to run script or escape that sandbox is in scope.
+- Mail may not load anything remote before the reader allows it, or anything from Mailwick itself except its own attachments.
 - Session passwords are encrypted in Redis with a key derived from `SESSION_SECRET` and the cookie's session ID.
 - Deployments must use HTTPS. Running over plain HTTP in production is not supported.

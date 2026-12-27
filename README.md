@@ -79,7 +79,8 @@ All configuration is done with environment variables. See [`.env.example`](.env.
 | `DEFAULT_LOCALE` | | `en` | Language used when the browser's language isn't supported. |
 | `REDIS_URL` | | `redis://127.0.0.1:6379/0` | Redis connection string. |
 | `REDIS_PREFIX` | | `mailwick:` | Key prefix, so you can share a Redis instance. |
-| `TRUST_PROXY` | | `0` | Set to `1` behind a reverse proxy so login rate limiting uses the real client IP (`X-Forwarded-For`, `X-Real-IP`, `CF-Connecting-IP`). |
+| `TRUST_PROXY` | | `0` | Set to `1` behind a reverse proxy so sign-in limits can tell clients apart. The last `X-Forwarded-For` entry is used, the one your proxy adds. Without it, sign-ins are limited per mail address only. |
+| `CLIENT_IP_HEADER` | | none | Read the client address from this header instead, e.g. `cf-connecting-ip`. Only name a header that your proxy always overwrites; clients can send any other themselves. |
 | `TLS_INSECURE` | | `0` | Accepts self-signed certificates. **Only for local testing.** |
 
 ### Reverse proxy
@@ -110,16 +111,22 @@ location / {
 }
 ```
 
-Set `TRUST_PROXY=1` when running behind a proxy.
+Set `TRUST_PROXY=1` when running behind a proxy. With more than one in a row (say, Cloudflare in front of nginx), the last `X-Forwarded-For` entry is the first proxy, not the client: set `CLIENT_IP_HEADER` to the header the outer one sets, and make sure Mailwick can't be reached around it.
+
+The proxy must pass on the original `Host` (or set `X-Forwarded-Host`), as both examples do. Without Docker, set `KEEP_ALIVE_TIMEOUT` (milliseconds) higher than the time your proxy keeps idle connections open; the image uses 130 seconds.
 
 ## How it works and security
 
 - **Sign-in** checks the address and password directly against your IMAP server. Mailwick has no user database of its own.
 - **Sessions:** the mail password is needed for every IMAP/SMTP request, so it is stored in Redis for the length of the session. It is encrypted with AES-256-GCM using a key derived from `SESSION_SECRET` *and* a random session ID that exists only in the user's cookie. Someone who obtains a copy of Redis cannot decrypt it without the cookie. Sessions last one day, sliding, or 30 days with "Remember me".
 - **No mail storage:** messages are fetched on demand, with a small in-memory cache. Sent mail is appended to the Sent folder on your server.
-- **Rendering:** mail HTML is sanitized (`sanitize-html`), shown in a sandboxed iframe with a strict CSP, and remote content is blocked by default. Attachments are served with `Content-Disposition`, `nosniff` and a sandbox CSP.
-- **Abuse limits:** 30 login attempts per IP and 8 per address every 15 minutes, and 60 sent messages per hour per account.
-- **CSRF:** state-changing requests must come from the same origin.
+- **Rendering:** mail HTML is sanitized (`sanitize-html`, and a CSS cleaner that rewrites style sheets token by token), then shown in a sandboxed, script-less iframe with a strict CSP. Remote content is blocked until you ask for it, in the message and when printing. Mail can never load anything from Mailwick itself except its own attachments. Attachments are served with `Content-Disposition`, `nosniff` and a sandbox CSP.
+- **Pages:** a Content Security Policy with a per-response nonce, so only Mailwick's own scripts run.
+- **Parsing** happens in worker threads with a time and a memory limit. A message that exceeds them is shown as plain text or not at all, and nobody else has to wait for it.
+- **Sign-in limits:** every 15 minutes, 30 attempts per network (an IPv4 address or an IPv6 /64), 8 per mail address and network, and 50 per mail address from networks it hasn't signed in from before. When the whole server sees 100 refused sign-ins in that time, networks that keep failing get one attempt per minute, because mail servers tend to ban an address that fails too often.
+- **Other limits:** 60 sent messages per hour per account; per session, 5 live-update connections, 3 messages being read or sent and 3 large downloads at once.
+- **A changed mail password** ends the session at the next request that needs a new connection.
+- **CSRF:** state-changing requests must come from the same origin, and the API only answers requests made by Mailwick's own page.
 - **Two-step verification:** accounts that require an app password for IMAP get a clear message on the sign-in page.
 
 Run a single instance per Redis prefix. IMAP connections are pooled in the process.
@@ -148,6 +155,7 @@ cp .env.example .env.local
 npm run dev          # http://localhost:3000
 npm run typecheck
 npm run i18n:check
+npm test             # needs Node.js 22.18 or newer
 ```
 
 To test without a real mail server, use [GreenMail](https://greenmail-mail-test.github.io/greenmail/):

@@ -2,12 +2,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import { t as translate, useT } from "@/i18n/client";
+import { mailPolicy } from "@/lib/csp";
 
 const QUOTE_SEL = ".plain > .q, .mw-attr + blockquote, .gmail_quote, blockquote[type=cite], .mw-quote, .yahoo_quoted, #divRplyFwdMsg, .moz-cite-prefix";
 
-function frameDoc(html: string, opts: { images: boolean; plain: boolean; dark: boolean }) {
-  const img = opts.images ? "https: http: data: 'self'" : "data: 'self'";
-  const csp = `default-src 'none'; img-src ${img}; style-src 'unsafe-inline'; font-src data:${opts.images ? " https:" : ""}; media-src 'none'; frame-src 'none'; form-action 'none'`;
+function frameDoc(html: string, opts: { remote: boolean; plain: boolean; dark: boolean }) {
+  const csp = mailPolicy(window.location.origin, opts.remote);
   const fg = opts.plain && opts.dark ? "#e4e1e9" : "#1b1b21";
   const link = opts.plain && opts.dark ? "#bfc1ff" : "#4c52c7";
   // must match the iframe's own color-scheme, otherwise the browser paints an opaque (white) backdrop behind it
@@ -32,13 +32,14 @@ img[data-blocked-src]{display:inline-block;min-width:16px;min-height:16px;backgr
 
 export function MailFrame({
   html,
-  images,
+  remote,
   plain,
   dark,
   onMailto,
 }: {
   html: string;
-  images: boolean;
+  /** the server let remote pictures through */
+  remote: boolean;
   plain: boolean;
   dark: boolean;
   onMailto: (address: string, subject?: string) => void;
@@ -100,8 +101,10 @@ export function MailFrame({
         const href = a.getAttribute("href") || "";
         if (href.toLowerCase().startsWith("mailto:")) {
           e.preventDefault();
-          const u = new URL(href);
-          mailtoRef.current(decodeURIComponent(u.pathname), u.searchParams.get("subject") || undefined);
+          try {
+            const u = new URL(href);
+            mailtoRef.current(decodeURIComponent(u.pathname), u.searchParams.get("subject") || undefined);
+          } catch {} // malformed link
         }
       });
       // keep keyboard shortcuts working after clicking inside the message
@@ -120,13 +123,13 @@ export function MailFrame({
     };
 
     frame.addEventListener("load", onLoad);
-    frame.srcdoc = frameDoc(html, { images, plain, dark });
+    frame.srcdoc = frameDoc(html, { remote, plain, dark });
     return () => {
       frame.removeEventListener("load", onLoad);
       ro?.disconnect();
       timers.forEach(clearTimeout);
     };
-  }, [html, images, plain, dark]);
+  }, [html, remote, plain, dark]);
 
   return (
     <iframe

@@ -9,5 +9,5 @@ export const redis: Redis =
   (g.__mailRedis = new Redis(env.redisUrl, {
     keyPrefix: env.redisPrefix,
     maxRetriesPerRequest: 2,
-    lazyConnect: false,
+    lazyConnect: true, // connects on first use, so a build needs no Redis
   }));

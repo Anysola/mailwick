@@ -18,6 +18,8 @@ ENV NODE_ENV=production \
     NEXT_TELEMETRY_DISABLED=1 \
     PORT=3000 \
     HOSTNAME=0.0.0.0
+# Keep idle connections open longer than the proxy in front does (Caddy: 2 minutes), so it never reuses one we are closing
+ENV KEEP_ALIVE_TIMEOUT=130000
 RUN addgroup -S app && adduser -S app -G app
 COPY --from=build --chown=app:app /app/.next/standalone ./
 COPY --from=build --chown=app:app /app/.next/static ./.next/static

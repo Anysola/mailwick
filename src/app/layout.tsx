@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Roboto_Flex } from "next/font/google";
 import { GeistMono } from "geist/font/mono";
+import { headers } from "next/headers";
 import "./globals.css";
 import { M3Host } from "@/components/M3Host";
 import { I18nProvider } from "@/i18n/client";
@@ -32,11 +33,12 @@ const themeScript = `try{var t=localStorage.getItem("mw-theme")||"system";var d=
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const { locale, messages } = await getT();
   const brand = getBrand();
+  const nonce = (await headers()).get("x-nonce") || undefined;
   return (
     <html lang={locale} dir={isRtl(locale) ? "rtl" : "ltr"} className={`${roboto.variable} ${GeistMono.variable}`} suppressHydrationWarning>
       <head>
         <link rel="preload" href="/fonts/material-symbols-rounded.woff2" as="font" type="font/woff2" crossOrigin="" />
-        <script dangerouslySetInnerHTML={{ __html: themeScript }} />
+        <script nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: themeScript }} />
       </head>
       <body className="font-sans">
         <I18nProvider locale={locale} messages={messages} brand={brand}>

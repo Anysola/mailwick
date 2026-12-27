@@ -17,6 +17,7 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run i18n:check
+      - run: npm test
       - run: npm run build
 
   docker:

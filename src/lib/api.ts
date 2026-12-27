@@ -1,7 +1,11 @@
 import "server-only";
 import { NextResponse, type NextRequest } from "next/server";
-import { getSession, type Session } from "./session";
+import { BodyTooLarge, readJson } from "./body";
 import { dropClient } from "./imap";
+import { isAuthFailure } from "./login-gate";
+import { destroySession, getSession, type Session } from "./session";
+import { shared } from "./shared";
+import { Slots } from "./slots";
 import { getT } from "@/i18n/server";
 import type { MessageKey, Vars } from "@/i18n/format";
 
@@ -18,8 +22,8 @@ export async function jsonError(status: number, key: MessageKey, vars?: Vars, ex
   return json({ error: t(key, vars), ...extra }, status);
 }
 
-export function json(data: unknown, init?: number | ResponseInit) {
-  return NextResponse.json(data, typeof init === "number" ? { status: init } : init);
+export function json(data: unknown, status = 200) {
+  return NextResponse.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
 }
 
 /** Same-origin check for state-changing requests (CSRF). */
@@ -35,28 +39,86 @@ export function sameOrigin(req: NextRequest) {
   }
 }
 
-type Handler = (req: NextRequest, s: Session) => Promise<Response>;
+/**
+ * Who may call a GET route. Browsers say what a request is for (Fetch Metadata), so the API can answer
+ * only our own page's scripts, and files only our own page.
+ */
+export function allowedCaller(req: NextRequest, use: "api" | "file") {
+  const site = req.headers.get("sec-fetch-site");
+  const dest = req.headers.get("sec-fetch-dest");
+  if (site && site !== "same-origin" && !(use === "file" && site === "none")) return false;
+  return use === "file" || !dest || dest === "empty";
+}
 
-export function route(fn: Handler) {
+/** Hostnames this request says we answer on. */
+export function ownHosts(req: NextRequest): string[] {
+  const hosts = [req.headers.get("x-forwarded-host"), req.headers.get("host")];
+  return hosts.flatMap((h) => {
+    try {
+      return h ? [new URL(`http://${h}`).hostname] : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
+type Handler = (req: NextRequest, s: Session) => Promise<Response>;
+type RouteOptions = {
+  /** Reads whole messages or uploads: a person gets a few of these at once, the rest wait for their turn. */
+  heavy?: boolean;
+  /** "file": also reachable as a picture, a download or a link of our own page. */
+  use?: "api" | "file";
+};
+
+const HEAVY_PER_SESSION = 3;
+const HEAVY_WAIT = 30_000;
+const heavySlots = shared("heavy", () => new Slots(HEAVY_PER_SESSION));
+
+export async function withHeavySlot<T>(s: Session, fn: () => Promise<T>): Promise<T> {
+  const release = await heavySlots.take(s.id, HEAVY_WAIT);
+  if (!release) throw new HttpError(429, "errors.tooManyAttempts", { count: 1 });
+  try {
+    return await fn();
+  } finally {
+    release();
+  }
+}
+
+export function route(fn: Handler, { heavy = false, use = "api" }: RouteOptions = {}) {
   return async (req: NextRequest) => {
-    if (!sameOrigin(req)) return jsonError(403, "errors.badOrigin");
+    if (!sameOrigin(req) || !allowedCaller(req, use)) return jsonError(403, "errors.badOrigin");
     const s = await getSession();
     if (!s) return jsonError(401, "errors.notSignedIn");
     try {
-      return await fn(req, s);
+      return heavy ? await withHeavySlot(s, () => fn(req, s)) : await fn(req, s);
     } catch (e) {
       if (e instanceof HttpError) return jsonError(e.status, e.key, e.vars);
-      const err = e as { authenticationFailed?: boolean; code?: string; message?: string };
-      if (err.authenticationFailed) {
+      if (e instanceof BodyTooLarge) return jsonError(413, "errors.fieldTooLong");
+      if (isAuthFailure(e)) {
+        // The stored password no longer works. Keeping the session would repeat the failed login on every request.
         dropClient(s.id);
+        await destroySession();
         return jsonError(401, "errors.passwordChanged");
       }
+      const err = e as { code?: string; message?: string };
       // reconnect on the next request after a dropped connection
-      if (err.code === "NoConnection" || err.code === "ETIMEDOUT" || err.code === "ECONNRESET") dropClient(s.id);
+      if (err.code === "NoConnection" || err.code === "ETIMEDOUT" || err.code === "ETIMEOUT" || err.code === "ECONNRESET") dropClient(s.id);
       console.error("[mail]", req.method, req.nextUrl.pathname, err.code || "", err.message);
       return jsonError(502, "errors.server");
     }
   };
+}
+
+const MAX_JSON = 1024 * 1024;
+
+/** The request's JSON object. */
+export async function jsonBody(req: NextRequest): Promise<Record<string, unknown>> {
+  const b = await readJson(req, MAX_JSON).catch((e) => {
+    if (e instanceof BodyTooLarge) throw e;
+    throw new HttpError(400, "errors.missingData");
+  });
+  if (typeof b !== "object" || b === null) throw new HttpError(400, "errors.missingData");
+  return b as Record<string, unknown>;
 }
 
 export function str(v: unknown, max = 1000): string {

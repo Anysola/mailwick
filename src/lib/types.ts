@@ -70,6 +70,8 @@ export type MessageFull = {
   draft: boolean;
   html: string; // sanitized, to be placed in the iframe
   text: string; // plain text (for reply quoting)
+  /** whether html may load remote pictures; the reading frame and the print window follow it */
+  remoteImages: boolean;
   blockedImages: number;
   attachments: Attachment[];
   size: number;

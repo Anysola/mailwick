@@ -367,6 +367,7 @@ textarea:focus-visible,
 /* Compose area */
 .editor {
   outline: none;
+  contain: layout; /* positioned content of a draft stays inside the editor */
   font-size: 14px;
   line-height: 1.6;
   color: var(--fg);
