@@ -431,7 +431,10 @@ function MessageCard({
 
       <div className="pb-5 pt-4 sm:ps-[54px]">
         {error ? (
-          <div className="text-[13px] text-danger">{error}</div>
+          <div className="text-[13px] text-danger">
+            {error}
+            <a href={`/api/raw?folder=${encodeURIComponent(item.folder)}&uid=${item.uid}`} className="ms-2 font-medium text-accent hover:underline">{t("reader.download")}</a>
+          </div>
         ) : !msg ? (
           <div className="space-y-2.5 py-2">
             <div className="skeleton h-3 w-11/12" />

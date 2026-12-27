@@ -26,7 +26,8 @@ export const LIMITS = {
   /** seconds between their attempts from then on */
   spacing: 60,
 };
-const KNOWN_FOR = 30 * 24 * 3600;
+// Outlasts the longest session, so its owner still counts as known when signing in again
+const KNOWN_FOR = 90 * 24 * 3600;
 
 export type LoginInput = { email: string; password: string; remember: boolean };
 
@@ -44,7 +45,7 @@ export function loginInput(body: unknown): LoginInput | null {
 }
 
 // Refusals that say nothing about the password (RFC 5530)
-const TEMPORARY = new Set(["UNAVAILABLE", "LIMIT", "INUSE", "SERVERBUG"]);
+const TEMPORARY = new Set(["UNAVAILABLE", "LIMIT", "INUSE", "SERVERBUG", "CONTACTADMIN"]);
 
 /** The mail server refused the address or password, as opposed to a network or server problem. */
 export function isAuthFailure(e: unknown): boolean {

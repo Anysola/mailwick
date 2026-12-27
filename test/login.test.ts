@@ -114,6 +114,6 @@ test("over the server-wide mark only networks that failed have to slow down", as
 test("only a refused password ends a session", () => {
   assert.equal(isAuthFailure({ authenticationFailed: true }), true);
   assert.equal(isAuthFailure({ authenticationFailed: true, serverResponseCode: "AUTHENTICATIONFAILED" }), true);
-  assert.equal(isAuthFailure({ authenticationFailed: true, serverResponseCode: "UNAVAILABLE" }), false);
+  for (const code of ["UNAVAILABLE", "CONTACTADMIN"]) assert.equal(isAuthFailure({ authenticationFailed: true, serverResponseCode: code }), false);
   for (const e of [{ code: "ETIMEDOUT" }, { code: "NoConnection" }, new Error("x"), null, undefined]) assert.equal(isAuthFailure(e), false);
 });

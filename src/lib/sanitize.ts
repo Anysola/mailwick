@@ -58,7 +58,8 @@ function urlRules(opts: SanitizeOpts) {
       if (/^(mailto|tel):/i.test(v)) return v;
       if (v.startsWith("//")) return null;
       const u = absoluteUrl(v);
-      return u && !(isOwn(u) && /^\/+api(\/|$)/i.test(decodePath(u.pathname))) ? v : null;
+      // The address as checked: a browser reads "https:path" as relative to the page it is on
+      return u && !(isOwn(u) && /^\/+api(\/|$)/i.test(decodePath(u.pathname))) ? u.href : null;
     },
   };
   return rules;

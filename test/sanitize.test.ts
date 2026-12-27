@@ -56,6 +56,7 @@ test("mail loads nothing from our own host, except its own attachments", () => {
   }
   assert.match(clean(`<img src="cid:known"><img src="cid:other">`).html, /<img src="\/api\/attachment\?[^"]+" \/><img \/>/);
   assert.equal(clean(`<a href="https://${OWN}/api/raw?uid=1">a</a><a href="/x">b</a>`).html.includes("href"), false);
+  assert.ok(clean(`<a href="https:api/raw?uid=1">a</a>`).html.includes(`href="https://api/raw?uid=1"`)); // another host, not a path of ours
   assert.ok(clean(`<a href="https://${OWN}/">mailbox</a>`).html.includes(`href="https://${OWN}/"`));
 });
 

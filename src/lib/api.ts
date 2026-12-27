@@ -64,18 +64,18 @@ export function ownHosts(req: NextRequest): string[] {
 
 type Handler = (req: NextRequest, s: Session) => Promise<Response>;
 type RouteOptions = {
-  /** Reads whole messages or uploads: a person gets a few of these at once, the rest wait for their turn. */
+  /** Reads whole messages or uploads: a mailbox gets a few of these at once, the rest wait for their turn. */
   heavy?: boolean;
   /** "file": also reachable as a picture, a download or a link of our own page. */
   use?: "api" | "file";
 };
 
-const HEAVY_PER_SESSION = 3;
+const HEAVY_PER_MAILBOX = 3;
 const HEAVY_WAIT = 30_000;
-const heavySlots = shared("heavy", () => new Slots(HEAVY_PER_SESSION));
+const heavySlots = shared("heavy", () => new Slots(HEAVY_PER_MAILBOX));
 
 export async function withHeavySlot<T>(s: Session, fn: () => Promise<T>): Promise<T> {
-  const release = await heavySlots.take(s.id, HEAVY_WAIT);
+  const release = await heavySlots.take(s.email, HEAVY_WAIT);
   if (!release) throw new HttpError(429, "errors.tooManyAttempts", { count: 1 });
   try {
     return await fn();
