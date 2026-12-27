@@ -124,7 +124,7 @@ The proxy must pass on the original `Host` (or set `X-Forwarded-Host`), as both 
 - **Pages:** a Content Security Policy with a per-response nonce, so only Mailwick's own scripts run.
 - **Parsing** happens in worker threads with a time and a memory limit. A message that exceeds them is shown as plain text or not at all, and nobody else has to wait for it.
 - **Sign-in limits:** every 15 minutes, 30 attempts per network (an IPv4 address or an IPv6 /64), 8 per mail address and network, and 50 per mail address from networks it hasn't signed in from before. When the whole server sees 100 refused sign-ins in that time, networks that keep failing get one attempt per minute, because mail servers tend to ban an address that fails too often.
-- **Other limits:** 60 sent messages per hour per account; per session, 5 live-update connections, 3 messages being read or sent and 3 large downloads at once.
+- **Other limits:** 60 sent messages per hour per account; 5 live-update connections per session; 3 messages being read or sent at once per mailbox, and 3 large downloads per session.
 - **A changed mail password** ends the session at the next request that needs a new connection.
 - **CSRF:** state-changing requests must come from the same origin, and the API only answers requests made by Mailwick's own page.
 - **Two-step verification:** accounts that require an app password for IMAP get a clear message on the sign-in page.

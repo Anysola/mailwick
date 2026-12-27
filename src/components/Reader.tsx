@@ -46,6 +46,16 @@ function trustSender(address: string) {
   } catch {}
 }
 
+const rawUrl = (m: { folder: string; uid: number }) => `/api/raw?folder=${encodeURIComponent(m.folder)}&uid=${m.uid}`;
+
+/** As a download rather than a navigation: a refused one must not replace the app with its error. */
+function downloadRaw(m: { folder: string; uid: number }) {
+  const a = document.createElement("a");
+  a.href = rawUrl(m);
+  a.download = "";
+  a.click();
+}
+
 /** Print: headers + sanitized body in a separate window, then the browser print dialog. */
 function printMessage(m: MessageFull, subject: string, locale: string) {
   const t = translate;
@@ -374,7 +384,7 @@ function MessageCard({
                       <MenuItem icon={<Icon name="unsubscribe" />} onClick={() => { setMore(false); unsubscribe(msg, actions); }}>{t("reader.unsubscribe")}</MenuItem>
                     )}
                     <MenuItem icon={<Icon name="print" />} onClick={() => { setMore(false); printMessage(msg, msg.subject, locale); }}>{t("reader.print")}</MenuItem>
-                    <MenuItem icon={<Icon name="download" />} onClick={() => { setMore(false); window.location.href = `/api/raw?folder=${encodeURIComponent(msg.folder)}&uid=${msg.uid}`; }}>{t("reader.download")}</MenuItem>
+                    <MenuItem icon={<Icon name="download" />} onClick={() => { setMore(false); downloadRaw(msg); }}>{t("reader.download")}</MenuItem>
                   </Popover>
                 </div>
               )}
@@ -433,7 +443,7 @@ function MessageCard({
         {error ? (
           <div className="text-[13px] text-danger">
             {error}
-            <a href={`/api/raw?folder=${encodeURIComponent(item.folder)}&uid=${item.uid}`} className="ms-2 font-medium text-accent hover:underline">{t("reader.download")}</a>
+            <a href={rawUrl(item)} download className="ms-2 font-medium text-accent hover:underline">{t("reader.download")}</a>
           </div>
         ) : !msg ? (
           <div className="space-y-2.5 py-2">
